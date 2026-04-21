@@ -7,6 +7,7 @@ import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import Home from "./pages/Home";
 import NotFound from "./pages/NotFound.tsx";
+import Forbidden from "./pages/Forbidden";
 
 import { CloudGate } from "./shared/components/CloudGate";
 import { getAllPublicRoutes, getAllAdminRoutes } from "./shared/moduleRegistry";
@@ -37,6 +38,7 @@ const App = () => {
               <Suspense fallback={<RouteFallback />}>
                 <Routes>
                 <Route path="/" element={<Home />} />
+                <Route path="/403" element={<Forbidden />} />
 
                 {publicRoutes.map((r) => (
                   <Route key={`pub:${r.path}`} path={r.path} element={r.element} />

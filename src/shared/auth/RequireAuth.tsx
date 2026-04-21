@@ -59,11 +59,23 @@ export function RequireAuth({ children, role, redirectTo, requireVerified }: Pro
   }
 
   if (roleMismatch) {
-    return <Navigate to="/" replace />;
+    return (
+      <Navigate
+        to="/403"
+        replace
+        state={{ reason: "role", requiredRole: role, from: location.pathname }}
+      />
+    );
   }
 
   if (verifiedMismatch) {
-    return <Navigate to="/driver/profile" replace />;
+    return (
+      <Navigate
+        to="/403"
+        replace
+        state={{ reason: "verified", from: location.pathname }}
+      />
+    );
   }
 
   return <>{children}</>;
