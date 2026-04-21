@@ -14,7 +14,11 @@ const rideModule: AppModule = {
   homePath: "/ride",
   homeEntry: { order: 30 },
   routes: [
-    { path: "/ride", element: lazyEl(() => import("./pages/RideHome")) },
+    {
+      path: "/ride",
+      element: lazyEl(() => import("./pages/RideHome")),
+      requireAuth: true,
+    },
   ],
 };
 
