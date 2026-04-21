@@ -38,6 +38,7 @@ const App = () => {
               <Suspense fallback={<RouteFallback />}>
                 <Routes>
                 <Route path="/" element={<Home />} />
+                <Route path="/403" element={<Forbidden />} />
 
                 {publicRoutes.map((r) => (
                   <Route key={`pub:${r.path}`} path={r.path} element={r.element} />
