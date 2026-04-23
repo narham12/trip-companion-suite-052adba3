@@ -1,189 +1,132 @@
-## Plan: On-Demand Ride (Realtime via Supabase)
 
-### Konteks
 
-- `rides` table sudah ada (status enum `pending|accepted|arriving|in_progress|completed|cancelled|rejected`), RLS sudah benar (rider INSERT, driver claim, rider read own).
-- Hook `useActiveRide`, `useLiveDriverPosition`, `findNearestOnlineDriver` sudah tersedia.
-- `RideHome.tsx` saat ini **murni mock** — animasi dummy, tidak `INSERT` ke Supabase, tidak menunggu driver beneran. Yang perlu kita lakukan: **rebuild flow biar real-time end-to-end**.
+## Plan: Tier-Based Vehicle Access (Service Tier × Vehicle Mapping)
 
-### Mapping Status → Stage
+### Hasil Analisis Sistem Sekarang
 
+**Service** (`services` table) — kelas layanan: `reguler`, `semi-executive`, `executive`. Multiplier mengalikan harga.
+**Vehicle** (`vehicle_types` table) — `hiace`, `suv`, `minicar`. Setiap vehicle punya `tier_prices` JSON `{reguler: 120000, semi-executive: 160000, executive: 220000}`.
+**Seat Editor** (`seat_layouts` table) — denah kursi per kombinasi `vehicle × tier`.
+
+**Kelemahan:**
+1. Di `ShuttleVehicle.tsx` (line 26), **semua** vehicle aktif ditampilkan di **semua** service tier — tidak ada filter. SUV muncul di Reguler walau seharusnya hanya Executive.
+2. `tierPrices` adalah satu-satunya petunjuk tier mana yang valid, tapi tidak dipakai untuk filter — semua vehicle dianggap support semua tier.
+3. Tidak ada enforcement backend: client bisa request `vehicle=suv&service=reguler` walau admin mau itu dilarang. Booking akan tetap berhasil karena RLS hanya cek schema, bukan business rule.
+4. `AdminVehicles` dan `AdminServices` tidak punya UI untuk define "vehicle X tersedia di tier Y/Z".
+5. Tidak ada audit trail siapa pernah lihat/booking kombinasi apa.
+
+### Solusi
+Bikin **mapping table eksplisit `vehicle_tier_access`** yang admin kelola. Filter di kedua sisi: backend (validation trigger) + frontend (UI hide).
+
+### 1. Database Migration
+
+**Tabel baru `vehicle_tier_access`** (mapping vehicle × service tier yang diizinkan):
 ```text
-idle        → user cari pickup/dest
-searching   → status='pending' (insert ride, tunggu driver)
-accepted    → status='accepted' atau 'arriving' (driver menjemput)
-ongoing     → status='in_progress' (jalan ke tujuan)
-completed   → status='completed'
-cancelled   → user/driver batal
+vehicle_id  text       (FK logical ke vehicle_types.id)
+tier        text       (service tier: reguler|semi-executive|executive)
+enabled     boolean    default true
+created_at  timestamptz
+PRIMARY KEY (vehicle_id, tier)
 ```
+- RLS: public SELECT, admin INSERT/UPDATE/DELETE.
+- Seed: untuk semua existing vehicle×tier yang sudah punya `tier_prices` → enabled=true (preserve perilaku sekarang).
 
-### Arsitektur File
-
+**Tabel baru `vehicle_access_logs`** (audit trail):
 ```text
-src/modules/ride/
-  pages/RideHome.tsx                ← REWRITE: 6 stage UI + Supabase integration
-  hooks/useNearbyDrivers.ts (NEW)   ← realtime list driver online dengan posisi
-  hooks/useRideFlow.ts (NEW)        ← state machine: createRide, cancel, listen
-  data/ride.ts                      ← extend: tipe RideStage, helper status→stage
-  index.ts                          ← wrap /ride dengan requireAuth (login wajib)
+id          uuid
+user_id     uuid       (nullable, anon allowed)
+vehicle_id  text
+tier        text
+action      text       ('view_list' | 'view_detail' | 'attempt_book' | 'denied')
+allowed     boolean
+reason      text       (nullable, e.g. "tier_not_enabled")
+created_at  timestamptz
 ```
+- RLS: admin SELECT semua, user SELECT own (`user_id = auth.uid()`), authenticated INSERT own row.
+- Cleanup: cron job via `pg_cron`-style function `purge_vehicle_access_logs()` yang hapus row >90 hari. Akan dipanggil dari edge function harian — atau cukup view yang menyaring jika cron tidak praktis.
 
-### 1. Hook `useRideFlow` (NEW)
+**Backend validation trigger** `validate_shuttle_booking_tier_access` di tabel `shuttle_bookings`:
+- Sebelum INSERT, cek `EXISTS (SELECT 1 FROM vehicle_tier_access WHERE vehicle_id=NEW.vehicle_id AND tier=NEW.service_tier AND enabled=true)`.
+- Kalau false → `RAISE EXCEPTION 'vehicle_tier_not_allowed'` + insert row ke `vehicle_access_logs` dengan action='denied'.
 
-Inti state machine ride untuk **rider side**:
+### 2. Repository & Cache Layer
 
-```ts
-function useRideFlow(userId: string | null) {
-  const [rideId, setRideId] = useState<string | null>(null);
-  const { ride } = useActiveRide(rideId);   // realtime row
+**Edit `src/modules/shuttle/data/cloudStore.ts`**:
+- Tambah `tierAccess: Record<string, Set<tier>>` di cache (vehicleId → set of allowed tiers).
+- Hydrate dari `vehicle_tier_access` di boot.
+- Realtime subscribe untuk auto-refresh saat admin ubah mapping.
 
-  const createRide = async (payload: { pickup, dest, rideType, fare, distance }) => {
-    const { data } = await supabase.from('rides').insert({
-      rider_id: userId,
-      status: 'pending',
-      pickup_lat, pickup_lng, pickup_name,
-      dest_lat, dest_lng, dest_name,
-      ride_type, fare, distance_km,
-    }).select('id').single();
-    setRideId(data.id);
-  };
+**Edit `src/modules/shuttle/data/repository.ts`**:
+- `getAllowedTiersForVehicle(vehicleId): ServiceTier[]`
+- `getAllowedVehiclesForTier(tier): VehicleType[]`
+- `isVehicleAllowedInTier(vehicleId, tier): boolean`
+- `saveVehicleTierAccess(matrix: Record<vehicleId, Record<tier, boolean>>): SaveResult` (admin only)
+- `logVehicleAccess(userId | null, vehicleId, tier, action, allowed, reason?)` — fire-and-forget insert.
 
-  const cancelRide = async () => {
-    if (!rideId) return;
-    await supabase.from('rides').update({ status: 'cancelled' }).eq('id', rideId);
-    setRideId(null);
-  };
+### 3. Frontend Filter (UI)
 
-  // derive stage dari ride.status
-  const stage: RideStage = !ride ? 'idle' 
-    : ride.status === 'pending' ? 'searching'
-    : ride.status === 'accepted' || ride.status === 'arriving' ? 'accepted'
-    : ride.status === 'in_progress' ? 'ongoing'
-    : ride.status === 'completed' ? 'completed'
-    : 'idle';
+**`ShuttleService.tsx`** — saat hitung `cheapestForTier`, filter vehicle pakai `getAllowedVehiclesForTier(s.tier)`. Service tier yang tidak punya vehicle aktif sama sekali di-skip / disabled dengan badge "Tidak tersedia".
 
-  return { ride, stage, createRide, cancelRide, reset: () => setRideId(null) };
-}
-```
+**`ShuttleVehicle.tsx`** — list vehicle pakai `getAllowedVehiclesForTier(service.tier)`. Saat list di-render, panggil `logVehicleAccess(user, v.id, tier, 'view_list', true)` (debounced sekali per session combo). Kalau hasil kosong → empty state "Belum ada kendaraan tersedia untuk kelas ini" dengan CTA balik ke service.
 
-- Saat rider mount halaman: cek apakah ada ride aktif (status pending/accepted/in_progress) milik user → resume otomatis.
-- Saat status berubah ke `completed` atau `cancelled` → keep `rideId` sampai user click "Pesan lagi" (reset).
+**`ShuttleBooking.tsx`** — saat mount, double-check `isVehicleAllowedInTier(vehicle, service)`. Kalau false → log `denied`, redirect ke `/shuttle/service` + toast "Kombinasi tidak tersedia". Backstop kalau user bypass URL.
 
-### 2. Hook `useNearbyDrivers` (NEW)
+### 4. Admin Panel: Tier × Vehicle Matrix
 
-- Initial fetch: `drivers WHERE is_online=true AND current_lat IS NOT NULL`.
-- Realtime subscribe ke `postgres_changes` UPDATE pada `drivers` (filter is_online).
-- Filter di client berdasarkan radius (≤5km dari pickup).
-- Return array `{id, lat, lng}` untuk render marker mobil di map.
+**Page baru `src/modules/admin/pages/AdminTierAccess.tsx`** + route `/admin/shuttle/tier-access`:
+- Matrix grid: row=Vehicle, column=Service Tier, cell=Switch on/off.
+- Perubahan dibatch save lewat `saveVehicleTierAccess()`.
+- Sidebar entry di group "Setup Layanan" order 35 (antara Vehicles dan Seat Editor).
+- Badge tooltip menjelaskan: "Kalau OFF, vehicle ini tidak muncul saat customer pilih tier tsb dan booking akan ditolak server."
 
-### 3. RideHome.tsx — Rewrite
+**Cross-link**: Di `AdminVehicles` & `AdminServices`, tambah tombol "Atur akses tier" yang deeplink ke `/admin/shuttle/tier-access?vehicle=<id>` atau `?tier=<tier>` (tabel auto-highlight row/col).
 
-**Layout**: full-screen map (Leaflet/OSM) + bottom sheet yang berubah berdasarkan `stage`.
+**Page baru `src/modules/admin/pages/AdminAccessLogs.tsx`** + route `/admin/shuttle/access-logs`:
+- Filter: tanggal range, vehicle, tier, action, allowed/denied, user (search).
+- Table dengan paging 50/page. Default tampilkan 7 hari terakhir.
+- Tombol "Purge >90 hari" (manual trigger fungsi RPC).
+- Sidebar entry di group "Operasional" order 50.
 
-#### Stage `idle` (Map + Search)
+### 5. Security By Design
 
-- Marker user current location (gunakan `navigator.geolocation` saat mount, fallback DEFAULT_LOCATION).
-- Marker mobil hijau untuk setiap nearby driver (dari `useNearbyDrivers`) — re-render saat driver bergerak.
-- Bottom sheet: 2 button input "Jemput di" & "Tujuan" → buka sheet POI picker (sudah ada, list `POIS`).
-- Saat keduanya terisi → tampilkan polyline pickup→dest, fit bounds, lanjut ke ride selection.
+- **Defense in depth**: filter UI (UX) + RLS read access + validation trigger di INSERT booking (backend hard gate). Bahkan kalau client di-bypass via Postman, trigger akan reject.
+- **Logging**: audit log mencatat semua akses (granted & denied), user_id `auth.uid()` kalau login, anonymous null kalau guest.
+- **Scalable**: tier dan vehicle baru tinggal insert row di `vehicle_tier_access` — tidak perlu ubah code. Tambah service tier baru di `services` table → admin tinggal centang di matrix.
+- **No hardcoded mapping** di code; semua dari DB.
 
-#### Stage `idle` lanjutan (Ride Selection)
+### 6. Apa yang tidak dimasukkan (sesuai jawaban)
+- Tidak bikin customer membership tier (Basic/Premium/Enterprise).
+- Tidak ada test suite (skip dulu).
+- Tidak ada subscription/payment untuk upgrade tier.
 
-- Pilih `RIDE_OPTIONS` (Bike / Car / Car XL) dengan estimasi harga = `basePrice + pricePerKm * distance`.
-- Tombol "Pesan {RideName}" → panggil `createRide()` → status awal `pending` → masuk stage `searching`.
-
-#### Stage `searching` (Driver Searching)
-
-- Spinner + teks "Mencari driver terdekat…".
-- Tombol Batalkan → `cancelRide()`.
-- **Tidak perlu** auto-assign di client — driver yang ACCEPT lewat halaman driver akan UPDATE `rides` row, dan `useActiveRide` realtime akan langsung pindahkan ke stage `accepted`.
-- Tampilkan badge LIVE jumlah driver di sekitar (dari nearby drivers) supaya UX ada konteks.
-
-#### Stage `accepted` (Driver Coming)
-
-- Map: marker pickup, marker dest, marker driver realtime (pakai `useLiveDriverPosition(ride.driver_id)`).
-- Polyline driver→pickup (dashed orange).
-- Bottom card: foto + nama driver + plat + rating (fetch sekali dari `drivers` + `profiles` join), badge LIVE 🟢, tombol Phone/Chat (placeholder).
-- Tombol Batalkan tetap ada selama belum `in_progress`.
-
-#### Stage `ongoing` (In Trip)
-
-- Polyline pickup→dest tetap, marker driver realtime bergerak menuju dest.
-- Bottom card: ETA estimasi (dari distance & speed asumsi 40km/h), info driver, harga.
-- Tidak ada Batalkan; user tunggu driver complete trip.
-
-#### Stage `completed`
-
-- Card success: ✓ Perjalanan selesai, total fare, tombol Beri Rating (placeholder), tombol "Pesan Lagi" → `reset()` → kembali ke `idle`.
-
-### 4. Geolocation User
-
-- `navigator.geolocation.getCurrentPosition` saat mount; kalau allow → set sebagai default pickup (label "Lokasi saya"). Kalau reject → fallback `DEFAULT_LOCATION`.
-- Tambah POI virtual "📍 Lokasi Anda" di list picker bagian atas.
-
-### 5. Auth & Route
-
-- `/ride` butuh login (rider_id NOT NULL untuk insert + RLS). Update `src/modules/ride/index.ts`:
-
-```ts
-{ path: "/ride", element: lazyEl(...), requireAuth: true }
-```
-
-- Kalau belum login → registry redirect ke `/auth?from=/ride`.
-
-### 6. Hapus / Cleanup
-
-- Stage `finding` lama (mock animasi setTimeout 2.2s) **dihapus**, diganti realtime listener.
-- Animasi mock interval driver bergerak **dihapus** — pakai posisi realtime dari `useLiveDriverPosition`. (Fallback animasi tidak diperlukan karena di production driver app yang update posisi.)
-
-### 7. Types & Helpers
-
-**Edit `src/modules/ride/data/ride.ts**` — tambah:
-
-```ts
-export type RideStage = 'idle' | 'searching' | 'accepted' | 'ongoing' | 'completed';
-export const stageFromStatus = (s?: RideStatus): RideStage => { ... };
-export const estimateEtaMin = (km: number, kmh = 40) => Math.max(1, Math.round(km / kmh * 60));
-```
-
-### 8. RLS / DB
-
-**Tidak perlu migration** — tabel `rides`, `drivers`, `driver_locations`, RLS sudah benar. Realtime publication untuk `rides` & `drivers` perlu dipastikan aktif. Cek di kode: kalau hook `useActiveRide` & `useIncomingRides` sudah dipakai, biasanya sudah aktif. Kalau belum, tambah migration kecil:
-
-```sql
-ALTER PUBLICATION supabase_realtime ADD TABLE public.rides;
-ALTER PUBLICATION supabase_realtime ADD TABLE public.drivers;
-ALTER TABLE public.rides REPLICA IDENTITY FULL;
-ALTER TABLE public.drivers REPLICA IDENTITY FULL;
-```
-
-(Akan ditambahkan defensif dengan `IF NOT EXISTS`-style guard.)
-
-### 9. File Summary
-
-**EDIT**
-
-- `src/modules/ride/pages/RideHome.tsx` — rewrite total
-- `src/modules/ride/data/ride.ts` — tambah `RideStage`, helpers
-- `src/modules/ride/index.ts` — `requireAuth: true`
+### File Summary
 
 **NEW**
+- `supabase/migrations/<ts>_vehicle_tier_access.sql` — 2 tabel baru, RLS, trigger booking, seed dari tier_prices, fungsi purge.
+- `src/modules/admin/pages/AdminTierAccess.tsx` — matrix editor.
+- `src/modules/admin/pages/AdminAccessLogs.tsx` — log viewer.
+- `src/modules/shuttle/data/tierAccess.ts` — helper module untuk getAllowed/log/save.
 
-- `src/modules/ride/hooks/useRideFlow.ts`
-- `src/modules/ride/hooks/useNearbyDrivers.ts`
-- 1 migration SQL (defensif, enable realtime publication)
-
-### 10. Tidak Termasuk
-
-- Routing OSRM untuk polyline jalan beneran (pakai garis lurus pickup↔dest dulu).
-- Chat/call beneran (button placeholder).
-- Rating submit ke DB (UI saja, bisa fitur lanjutan).
-- Surge pricing, promo code, payment gateway (sudah ada di shuttle, bisa direuse di iterasi berikutnya).
+**EDIT**
+- `src/modules/shuttle/data/cloudStore.ts` — hydrate + realtime tierAccess.
+- `src/modules/shuttle/data/repository.ts` — re-export helpers.
+- `src/modules/shuttle/pages/ShuttleService.tsx` — filter vehicle per tier untuk hitung "mulai dari".
+- `src/modules/shuttle/pages/ShuttleVehicle.tsx` — filter list + log view.
+- `src/modules/shuttle/pages/ShuttleBooking.tsx` — guard + log + redirect.
+- `src/modules/shuttle/index.ts` — daftar 2 admin route baru.
+- `src/modules/admin/pages/AdminVehicles.tsx` — tombol cross-link ke tier-access.
+- `src/modules/admin/pages/AdminServices.tsx` — tombol cross-link.
+- `src/integrations/supabase/types.ts` — auto-regenerated by Cloud after migration.
 
 ### Hasil
+- Admin centang vehicle mana boleh di tier mana di `/admin/shuttle/tier-access`. Ubah langsung kerasa di UI customer (realtime).
+- Customer hanya lihat vehicle yang diizinkan saat pilih kelas. Kalau bypass URL → trigger DB tolak dengan `vehicle_tier_not_allowed`.
+- Setiap akses tercatat di `vehicle_access_logs`. Admin bisa pantau di `/admin/shuttle/access-logs`, purge >90 hari.
+- Semua deklaratif: tambah tier/vehicle baru = isi mapping, tidak sentuh code.
 
-- Rider buka `/ride` → pilih jemput & tujuan → pilih kendaraan → INSERT row `rides` (status `pending`).
-- Driver app (sudah ada di `/driver`) listen `useIncomingRides`, accept → UPDATE `rides.status='accepted'`.
-- Rider page langsung pindah stage tanpa polling, marker driver bergerak realtime dari kolom `drivers.current_lat/lng` (di-update oleh driver app via `useDriverLocation`).
-- Status `in_progress` & `completed` di-trigger oleh driver app → rider page sinkron.
-- Full state machine: `idle → searching → accepted → ongoing → completed` dengan resume support kalau user refresh.
+### User Guide singkat (akan ditulis sebagai komentar di file admin baru)
+1. Buka **Admin → Tier Access**.
+2. Aktifkan toggle untuk kombinasi vehicle × tier yang diizinkan.
+3. Save. Perubahan langsung sinkron ke semua customer yang lagi browsing.
+4. Cek **Admin → Access Logs** untuk audit siapa coba akses apa.
+
