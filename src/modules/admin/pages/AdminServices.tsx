@@ -17,7 +17,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { Save, RotateCcw, Sparkles, Armchair } from "lucide-react";
+import { Save, RotateCcw, Sparkles, Armchair, ShieldCheck } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { getServicesAll, saveServices, resetSection } from "@/modules/shuttle/data/repository";
 import type { ServiceConfig } from "@/modules/shuttle/data/services";
@@ -114,11 +114,18 @@ const AdminServices = () => {
                   <span className="text-muted-foreground">{s.active !== false ? "Aktif" : "Nonaktif"}</span>
                 </label>
               </div>
-              <Button asChild variant="outline" size="sm" className="h-7 text-xs">
-                <Link to={`/admin/shuttle/seat-editor?tier=${s.tier}`}>
-                  <Armchair className="h-3.5 w-3.5" /> Atur denah kursi
-                </Link>
-              </Button>
+              <div className="flex items-center gap-1 flex-wrap">
+                <Button asChild variant="outline" size="sm" className="h-7 text-xs">
+                  <Link to={`/admin/shuttle/tier-access?tier=${s.tier}`}>
+                    <ShieldCheck className="h-3.5 w-3.5" /> Akses tier
+                  </Link>
+                </Button>
+                <Button asChild variant="outline" size="sm" className="h-7 text-xs">
+                  <Link to={`/admin/shuttle/seat-editor?tier=${s.tier}`}>
+                    <Armchair className="h-3.5 w-3.5" /> Atur denah kursi
+                  </Link>
+                </Button>
+              </div>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div>

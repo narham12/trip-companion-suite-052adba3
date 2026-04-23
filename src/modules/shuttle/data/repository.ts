@@ -247,3 +247,15 @@ export function resetAll() {
   resetSection("destination");
   resetSection("content");
 }
+
+// ---------- Tier Access (re-exports) ----------
+export {
+  getAllowedVehiclesForTier,
+  getAllowedTiersForVehicle,
+  isVehicleAllowedInTier,
+  saveVehicleTierAccess,
+  fetchTierAccessMatrix,
+  logVehicleAccess,
+  purgeOldAccessLogs,
+} from "./tierAccess";
+

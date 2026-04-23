@@ -1,17 +1,19 @@
+import { useEffect } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { ResponsiveLayout } from "@/shared/components/ResponsiveLayout";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Users, AlertTriangle, Bus, Car, Caravan } from "lucide-react";
+import { Users, AlertTriangle, Bus, Car, Caravan, Inbox } from "lucide-react";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { calcPrice, getService, getVehicleSeatCount } from "../data/services";
 import { getRayon, getDestination } from "../data/rayons";
-import { getServicesAll, getVehicleTypesAll } from "../data/repository";
+import { getServicesAll, getAllowedVehiclesForTier, logVehicleAccess } from "../data/repository";
 import { getAvailableCount } from "../data/inventory";
 import { StepperHeader } from "@/shared/components/StepperHeader";
 import { FareBreakdownCard } from "../components/FareBreakdownCard";
 import { useCloudSnapshot } from "../hooks/useCloudSnapshot";
+import { useAuth } from "@/shared/auth/useAuth";
 import hiaceImg from "@/assets/shuttle/base-hiace.png";
 
 const vehicleIcon = { hiace: Bus, suv: Car, minicar: Caravan } as const;
@@ -20,17 +22,28 @@ const ShuttleVehicle = () => {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   useCloudSnapshot();
+  const { user } = useAuth();
   const rayon = getRayon(params.get("rayon") || "A");
   const DESTINATION = getDestination();
   const SERVICES = getServicesAll();
-  const VEHICLE_TYPES = getVehicleTypesAll().filter((v) => v.active !== false);
   const service = getService(params.get("service") || "reguler") || SERVICES[0];
+  // Filter vehicles by what admin allows in this service tier
+  const VEHICLE_TYPES = getAllowedVehiclesForTier(service.tier);
   const pax = Number(params.get("pax") || 1);
   const date = params.get("date") || "";
   const time = params.get("time") || "";
   const rayonId = params.get("rayon") || "A";
 
+  // Audit log: record list view (debounced once per session+combo)
+  useEffect(() => {
+    VEHICLE_TYPES.forEach((v) => {
+      void logVehicleAccess(user?.id ?? null, v.id, service.tier, "view_list", true);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [service.tier, VEHICLE_TYPES.length, user?.id]);
+
   const handlePick = (vehicleId: string) => {
+    void logVehicleAccess(user?.id ?? null, vehicleId, service.tier, "view_detail", true);
     const next = new URLSearchParams(params);
     next.set("vehicle", vehicleId);
     navigate(`/shuttle/book?${next.toString()}`);
@@ -54,7 +67,22 @@ const ShuttleVehicle = () => {
         </Card>
 
         {VEHICLE_TYPES.length === 0 && (
-          <Card className="p-4 text-sm text-muted-foreground">Belum ada kendaraan aktif.</Card>
+          <Card className="p-6 text-center space-y-3">
+            <Inbox className="h-10 w-10 text-muted-foreground mx-auto" />
+            <div>
+              <p className="font-semibold">Belum ada kendaraan tersedia untuk kelas ini</p>
+              <p className="text-xs text-muted-foreground">
+                Coba pilih kelas layanan lain.
+              </p>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => navigate(`/shuttle/service?${params.toString()}`)}
+            >
+              Pilih kelas lain
+            </Button>
+          </Card>
         )}
 
         {VEHICLE_TYPES.map((v) => {

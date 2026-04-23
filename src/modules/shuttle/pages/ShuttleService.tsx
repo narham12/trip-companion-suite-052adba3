@@ -8,7 +8,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { CheckCircle2, Sparkles, Crown, Gauge, Info } from "lucide-react";
 import { calcPrice, getVehicleTierPrice } from "../data/services";
 import { getRayon, getDestination } from "../data/rayons";
-import { getServicesAll, getVehicleTypesAll } from "../data/repository";
+import { getServicesAll, getVehicleTypesAll, getAllowedVehiclesForTier } from "../data/repository";
 import { StepperHeader } from "@/shared/components/StepperHeader";
 import { FareBreakdownCard } from "../components/FareBreakdownCard";
 import { useCloudSnapshot } from "../hooks/useCloudSnapshot";
@@ -71,7 +71,9 @@ const ShuttleService = () => {
 
         {SERVICES.map((s) => {
           const Icon = tierIcon[s.tier] ?? Gauge;
-          const cheapestForTier = VEHICLE_TYPES.reduce<typeof VEHICLE_TYPES[number] | undefined>(
+          // Only consider vehicles admin enabled for THIS service tier.
+          const allowedForTier = getAllowedVehiclesForTier(s.tier);
+          const cheapestForTier = allowedForTier.reduce<typeof allowedForTier[number] | undefined>(
             (min, v) => {
               const p = getVehicleTierPrice(v, s.tier);
               if (!min) return v;
@@ -81,10 +83,11 @@ const ShuttleService = () => {
           );
           const startPrice = cheapestForTier ? calcPrice(cheapestForTier, s, rayon) : 0;
           const isExec = s.tier === "executive";
+          const unavailable = allowedForTier.length === 0;
           return (
             <Card
               key={s.tier}
-              className={`p-4 md:p-5 transition-all hover:shadow-card ${isExec ? "border-accent/40 bg-gradient-to-br from-accent/5 to-transparent" : ""}`}
+              className={`p-4 md:p-5 transition-all hover:shadow-card ${isExec ? "border-accent/40 bg-gradient-to-br from-accent/5 to-transparent" : ""} ${unavailable ? "opacity-60" : ""}`}
             >
               <div className="flex items-start justify-between gap-3 mb-3">
                 <div className="flex items-center gap-3">
@@ -96,44 +99,47 @@ const ShuttleService = () => {
                     <Icon className="h-5 w-5" />
                   </div>
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <h3 className="font-bold">{s.label}</h3>
-                      {isExec && <Badge className="bg-accent text-accent-foreground">Premium</Badge>}
+                      {isExec && !unavailable && <Badge className="bg-accent text-accent-foreground">Premium</Badge>}
+                      {unavailable && <Badge variant="secondary">Tidak tersedia</Badge>}
                     </div>
                     <p className="text-xs text-muted-foreground">{s.description}</p>
                   </div>
                 </div>
-                <div className="text-right shrink-0 flex items-start gap-1">
-                  <div>
-                    <p className="text-[10px] text-muted-foreground">mulai</p>
-                    <p className="font-bold text-accent">Rp{startPrice.toLocaleString("id-ID")}</p>
+                {!unavailable && (
+                  <div className="text-right shrink-0 flex items-start gap-1">
+                    <div>
+                      <p className="text-[10px] text-muted-foreground">mulai</p>
+                      <p className="font-bold text-accent">Rp{startPrice.toLocaleString("id-ID")}</p>
+                    </div>
+                    {cheapestForTier && rayon && (
+                      <Popover>
+                        <PopoverTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label="Lihat rincian tarif"
+                            className="text-muted-foreground hover:text-foreground p-0.5"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <Info className="h-3.5 w-3.5" />
+                          </button>
+                        </PopoverTrigger>
+                        <PopoverContent align="end" className="w-72">
+                          <p className="text-xs font-semibold mb-2">
+                            Estimasi {s.label} • {cheapestForTier.label}
+                          </p>
+                          <FareBreakdownCard
+                            vehicle={cheapestForTier}
+                            service={s}
+                            rayon={rayon}
+                            compact
+                          />
+                        </PopoverContent>
+                      </Popover>
+                    )}
                   </div>
-                  {cheapestForTier && rayon && (
-                    <Popover>
-                      <PopoverTrigger asChild>
-                        <button
-                          type="button"
-                          aria-label="Lihat rincian tarif"
-                          className="text-muted-foreground hover:text-foreground p-0.5"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <Info className="h-3.5 w-3.5" />
-                        </button>
-                      </PopoverTrigger>
-                      <PopoverContent align="end" className="w-72">
-                        <p className="text-xs font-semibold mb-2">
-                          Estimasi {s.label} • {cheapestForTier.label}
-                        </p>
-                        <FareBreakdownCard
-                          vehicle={cheapestForTier}
-                          service={s}
-                          rayon={rayon}
-                          compact
-                        />
-                      </PopoverContent>
-                    </Popover>
-                  )}
-                </div>
+                )}
               </div>
 
               <ul className="grid grid-cols-2 gap-y-1.5 gap-x-3 text-xs text-muted-foreground mb-4">
@@ -147,10 +153,11 @@ const ShuttleService = () => {
 
               <Button
                 onClick={() => handlePick(s.tier)}
+                disabled={unavailable}
                 className={`w-full ${isExec ? "bg-accent hover:bg-accent/90 text-accent-foreground" : ""}`}
                 variant={isExec ? "default" : "outline"}
               >
-                Pilih {s.label}
+                {unavailable ? "Belum ada kendaraan" : `Pilih ${s.label}`}
               </Button>
             </Card>
           );

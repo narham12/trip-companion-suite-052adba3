@@ -765,6 +765,63 @@ export type Database = {
         }
         Relationships: []
       }
+      vehicle_access_logs: {
+        Row: {
+          action: string
+          allowed: boolean
+          created_at: string
+          id: string
+          reason: string | null
+          tier: string
+          user_id: string | null
+          vehicle_id: string
+        }
+        Insert: {
+          action: string
+          allowed?: boolean
+          created_at?: string
+          id?: string
+          reason?: string | null
+          tier: string
+          user_id?: string | null
+          vehicle_id: string
+        }
+        Update: {
+          action?: string
+          allowed?: boolean
+          created_at?: string
+          id?: string
+          reason?: string | null
+          tier?: string
+          user_id?: string | null
+          vehicle_id?: string
+        }
+        Relationships: []
+      }
+      vehicle_tier_access: {
+        Row: {
+          created_at: string
+          enabled: boolean
+          tier: string
+          updated_at: string
+          vehicle_id: string
+        }
+        Insert: {
+          created_at?: string
+          enabled?: boolean
+          tier: string
+          updated_at?: string
+          vehicle_id: string
+        }
+        Update: {
+          created_at?: string
+          enabled?: boolean
+          tier?: string
+          updated_at?: string
+          vehicle_id?: string
+        }
+        Relationships: []
+      }
       vehicle_types: {
         Row: {
           active: boolean
@@ -811,6 +868,7 @@ export type Database = {
         }
         Returns: boolean
       }
+      purge_vehicle_access_logs: { Args: { _days?: number }; Returns: number }
     }
     Enums: {
       app_role: "admin" | "driver" | "rider"

@@ -258,6 +258,9 @@ async function hydrate() {
     cache.hydrated = true;
     notify();
     setupRealtime();
+    // Hydrate tier access mapping (vehicle × service) — non-blocking
+    const { hydrateTierAccess, setupTierAccessRealtime } = await import("./tierAccess");
+    void hydrateTierAccess().then(() => setupTierAccessRealtime());
   } catch (err) {
     console.error("[cloudStore] hydration failed:", err);
     cache.hydrated = true; // mark hydrated to allow app to continue with seed defaults

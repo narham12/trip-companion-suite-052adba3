@@ -2,7 +2,7 @@
  * Shuttle module manifest. Owns public shuttle pages + all shuttle admin pages.
  * Pages are lazy-loaded so each chunk only ships when its route is hit.
  */
-import { Bus, MapPin, Sparkles, Ticket, Armchair, ScanLine, Image, PackageOpen } from "lucide-react";
+import { Bus, MapPin, Sparkles, Ticket, Armchair, ScanLine, Image, PackageOpen, ShieldCheck, FileSearch } from "lucide-react";
 import type { AppModule } from "@/shared/moduleSystem";
 import { lazyEl } from "@/shared/lazyEl";
 import { ensureHydrated } from "./data/cloudStore";
@@ -49,6 +49,11 @@ const shuttleModule: AppModule = {
       sidebar: { label: "Kendaraan", icon: Bus, group: "Setup Layanan", order: 30 },
     },
     {
+      path: "/admin/shuttle/tier-access",
+      element: lazyEl(() => import("@/modules/admin/pages/AdminTierAccess")),
+      sidebar: { label: "Tier Access", icon: ShieldCheck, group: "Setup Layanan", order: 35 },
+    },
+    {
       path: "/admin/shuttle/seat-editor",
       element: lazyEl(() => import("@/modules/admin/pages/AdminSeatEditor")),
       sidebar: { label: "Seat Layout", icon: Armchair, group: "Setup Layanan", order: 40 },
@@ -67,6 +72,11 @@ const shuttleModule: AppModule = {
       path: "/admin/shuttle/inventory",
       element: lazyEl(() => import("@/modules/admin/pages/AdminInventory")),
       sidebar: { label: "Inventori Kursi", icon: PackageOpen, group: "Operasional", order: 40 },
+    },
+    {
+      path: "/admin/shuttle/access-logs",
+      element: lazyEl(() => import("@/modules/admin/pages/AdminAccessLogs")),
+      sidebar: { label: "Access Logs", icon: FileSearch, group: "Operasional", order: 50 },
     },
   ],
   hydrate: async () => {
