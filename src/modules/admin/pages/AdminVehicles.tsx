@@ -17,7 +17,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { Save, RotateCcw, Bus, Armchair, Info } from "lucide-react";
+import { Save, RotateCcw, Bus, Armchair, Info, ShieldCheck } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { getVehicleTypesAll, saveVehicleTypes, resetSection } from "@/modules/shuttle/data/repository";
 import type { VehicleType } from "@/modules/shuttle/data/services";
@@ -119,8 +119,13 @@ const AdminVehicles = () => {
                 </label>
               </div>
               <div className="flex items-center gap-1 flex-wrap">
-                <span className="text-xs text-muted-foreground mr-1 flex items-center gap-1">
-                  <Armchair className="h-3.5 w-3.5" /> Edit denah & harga:
+                <Button asChild variant="outline" size="sm" className="h-7 px-2 text-xs">
+                  <Link to={`/admin/shuttle/tier-access?vehicle=${v.id}`}>
+                    <ShieldCheck className="h-3.5 w-3.5" /> Atur akses tier
+                  </Link>
+                </Button>
+                <span className="text-xs text-muted-foreground mx-1 flex items-center gap-1">
+                  <Armchair className="h-3.5 w-3.5" /> Denah:
                 </span>
                 {([
                   { tier: "reguler", label: "Reguler" },

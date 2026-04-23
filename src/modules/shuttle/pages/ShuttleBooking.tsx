@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { format, parseISO, isValid } from "date-fns";
 import { id as localeId } from "date-fns/locale";
@@ -16,7 +16,7 @@ import { TicketCard } from "../components/TicketCard";
 import { useCloudSnapshot } from "../hooks/useCloudSnapshot";
 import { getService, getVehicleType, calcFareBreakdown, getVehicleSeatCount, SERVICES, VEHICLE_TYPES } from "../data/services";
 import { getRayon, getDestination } from "../data/rayons";
-import { addBooking } from "../data/repository";
+import { addBooking, isVehicleAllowedInTier, logVehicleAccess } from "../data/repository";
 import { getOccupiedSeats } from "../data/inventory";
 import { StepperHeader } from "@/shared/components/StepperHeader";
 import {
@@ -26,6 +26,7 @@ import {
 } from "../data/payment";
 import { downloadTicketPDF, downloadTicketPNG } from "../lib/exportTicket";
 import type { ShuttleBooking } from "../types/booking";
+import { useAuth } from "@/shared/auth/useAuth";
 
 type Step = "seat" | "form" | "payment" | "success";
 
@@ -33,11 +34,32 @@ const ShuttleBooking = () => {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   useCloudSnapshot();
+  const { user } = useAuth();
 
   const rayon = getRayon(params.get("rayon") || "A");
   const DESTINATION = getDestination();
   const service = getService(params.get("service") || "reguler") || SERVICES[0];
   const vehicle = getVehicleType(params.get("vehicle") || "hiace") || VEHICLE_TYPES[0];
+
+  // Backstop guard: if user bypassed the URL with a disabled (vehicle, tier) combo,
+  // log + redirect. Backend trigger will also reject any insert attempt.
+  useEffect(() => {
+    if (!isVehicleAllowedInTier(vehicle.id, service.tier)) {
+      void logVehicleAccess(
+        user?.id ?? null,
+        vehicle.id,
+        service.tier,
+        "denied",
+        false,
+        "url_bypass_attempt",
+        true,
+      );
+      toast.error("Kombinasi kendaraan & kelas tidak tersedia");
+      navigate(`/shuttle/service?${params.toString()}`, { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vehicle.id, service.tier, user?.id]);
+
   const pickupCode = params.get("pickup") || rayon?.pickupPoints?.find((p) => p.code !== "DEST")?.code || "";
   const pickupPoint = rayon?.pickupPoints?.find((p) => p.code === pickupCode);
   const pickupName = pickupPoint?.name || pickupCode;
